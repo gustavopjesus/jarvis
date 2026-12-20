@@ -1,22 +1,36 @@
+"""Versão: 20261220a - transcrição na nuvem Groq com reserva local."""
 """Ouvido depois da palavra de ativação: grava e transcreve localmente.
 
-O modelo do faster-whisper é baixado do Hugging Face só na primeira vez.
-Esse servidor às vezes responde 429 (pedidos demais) ou falha por rede;
-aqui isso é tratado com tentativas espaçadas e aviso em português simples,
-sem despejar traceback na tela. Se o modelo pedido continuar bloqueado,
-o Jarvis tenta sozinho o modelo "tiny", mais leve, como reserva.
-Depois que um modelo baixa uma vez, ele é carregado do cache local,
-sem bater no servidor de novo.
+O modelo principal é o "base" do faster-whisper, sempre com a
+transcrição forçada em português. Ele é baixado do Hugging Face só na
+primeira vez; esse servidor às vezes responde 429 (pedidos demais).
+Nesse caso o Jarvis usa o modelo "tiny" só como reserva temporária,
+avisando na tela, e volta a tentar baixar o "base" nos próximos
+comandos (com uma pausa entre tentativas para não travar a conversa).
+Assim que o "base" baixa, ele passa a ser usado sempre, direto do
+cache local, sem bater no servidor de novo.
 """
 import logging
 import time
 
-# Modelo já carregado nesta sessão: {nome pedido: modelo}. Evita recarregar
-# (e re-baixar) a cada comando; se caiu para o reserva, guarda nele também.
+# Modelos já carregados nesta sessão, pelo nome real: {"base": modelo}.
 _cache = {}
+# Pedidos que caíram para o reserva: {"base": "tiny"}.
+_reserva = {}
+# Última tentativa de baixar o modelo principal: {"base": instante}.
+_ultima_tentativa = {}
 
-_ESPERAS = (10, 25)  # segundos entre tentativas do modelo pedido
+_ESPERAS = (10, 25)  # segundos entre tentativas do modelo principal
 _ESPERAS_RESERVA = (10,)  # segundos entre tentativas do modelo reserva
+_PAUSA_ENTRE_TENTATIVAS = 300  # 5 min usando o reserva antes de tentar de novo
+
+# Ajuda o modelo a esperar português e os comandos que o Gustavo fala.
+# Isso melhora bastante a transcrição, principalmente no modelo reserva.
+_DICA_DE_COMANDOS = (
+    "Jarvis, que horas são? Que dia é hoje? Cheguei. "
+    "Ativa o modo Mega Brain. Ativa o modo Flash. Ativa o modo Beast. "
+    "Pode dormir."
+)
 
 
 def _texto_do_erro(erro):
@@ -69,7 +83,7 @@ def _instanciar(fabrica, nome, somente_local):
             logging.getLogger(nome_log).setLevel(nivel)
 
 
-def _tentar_baixar(fabrica, nome, esperas, dormir, avisar):
+def _tentar_baixar(fabrica, nome, esperas, dormir, avisar, anunciar=True):
     """Tenta baixar/carregar o modelo; devolve o modelo ou None."""
     # Primeiro o cache local: se já baixou um dia, nem fala com o servidor.
     try:
@@ -80,7 +94,7 @@ def _tentar_baixar(fabrica, nome, esperas, dormir, avisar):
     total = len(esperas) + 1
     for tentativa in range(1, total + 1):
         try:
-            if tentativa == 1:
+            if tentativa == 1 and anunciar:
                 avisar("Baixando o modelo que entende a sua voz, "
                        "só na primeira vez...")
             return _instanciar(fabrica, nome, somente_local=False)
@@ -97,48 +111,136 @@ def _tentar_baixar(fabrica, nome, esperas, dormir, avisar):
     return None
 
 
-def _carregar_modelo(nome, fabrica=None, dormir=time.sleep, avisar=print):
-    """Modelo pronto para transcrever, ou None se o download não rolou."""
+def _carregar_modelo(nome, fabrica=None, dormir=time.sleep, avisar=print,
+                     agora=time.monotonic):
+    """Modelo pronto para transcrever, ou None se o download não rolou.
+
+    Se o modelo pedido (normalmente "base") estiver bloqueado no
+    servidor, usa o "tiny" como reserva temporária e tenta o principal
+    de novo depois de uma pausa, sem precisar reiniciar o Jarvis.
+    """
     if nome in _cache:
         return _cache[nome]
     if fabrica is None:
         from faster_whisper import WhisperModel as fabrica
 
+    reserva = _reserva.get(nome)
+    if reserva and reserva in _cache:
+        # Já está no reserva: só tenta o principal de novo depois da
+        # pausa, e com uma tentativa só, para não travar o comando.
+        if agora() - _ultima_tentativa.get(nome, 0) < _PAUSA_ENTRE_TENTATIVAS:
+            return _cache[reserva]
+        _ultima_tentativa[nome] = agora()
+        avisar(f"Tentando baixar o modelo \"{nome}\" de novo...")
+        modelo = _tentar_baixar(fabrica, nome, (), dormir, avisar,
+                                anunciar=False)
+        if modelo is not None:
+            _cache[nome] = modelo
+            del _reserva[nome]
+            avisar(f"Modelo \"{nome}\" baixado. Agora entendo o senhor "
+                   "bem melhor.")
+            return modelo
+        avisar(f"O modelo \"{nome}\" continua bloqueado. Sigo com o "
+               f"reserva \"{reserva}\" por enquanto e tento de novo "
+               "daqui a alguns minutos.")
+        return _cache[reserva]
+
+    _ultima_tentativa[nome] = agora()
     modelo = _tentar_baixar(fabrica, nome, _ESPERAS, dormir, avisar)
-    if modelo is None and nome != "tiny":
+    if modelo is not None:
+        _cache[nome] = modelo
+        return modelo
+
+    if nome != "tiny":
         avisar(f"O modelo \"{nome}\" continua bloqueado no servidor. "
                "Vou tentar o modelo reserva \"tiny\", mais leve...")
-        modelo = _tentar_baixar(fabrica, "tiny", _ESPERAS_RESERVA,
-                                dormir, avisar)
-        if modelo is not None:
+        reserva_modelo = _tentar_baixar(fabrica, "tiny", _ESPERAS_RESERVA,
+                                        dormir, avisar)
+        if reserva_modelo is not None:
+            _cache["tiny"] = reserva_modelo
+            _reserva[nome] = "tiny"
             avisar("Modelo reserva \"tiny\" carregado. Ele entende um "
-                   "pouco menos, mas o Jarvis já funciona; na próxima "
-                   "vez tento o modelo normal de novo.")
-    if modelo is None:
-        avisar("Não consegui baixar o modelo que entende a sua voz "
-               "agora, o servidor está ocupado. Vou voltar a dormir: "
-               "me chame de novo daqui a alguns minutos, ou confira "
-               "a internet e rode o rodar.bat de novo.")
+                   "pouco menos, mas o Jarvis já funciona; vou tentar "
+                   f"o modelo \"{nome}\" de novo daqui a alguns minutos, "
+                   "sem precisar reiniciar.")
+            return reserva_modelo
+
+    avisar("Não consegui baixar o modelo que entende a sua voz "
+           "agora, o servidor está ocupado. Vou voltar a dormir: "
+           "me chame de novo daqui a alguns minutos, ou confira "
+           "a internet e rode o rodar.bat de novo.")
+    return None
+
+
+def _transcrever(modelo, audio):
+    """Transcreve forçando português e guiando pelos comandos usuais."""
+    try:
+        segmentos, _ = modelo.transcribe(
+            audio,
+            language="pt",
+            task="transcribe",
+            beam_size=5,
+            vad_filter=True,
+            initial_prompt=_DICA_DE_COMANDOS,
+        )
+    except TypeError:
+        # Versão antiga da biblioteca, sem todas essas opções.
+        segmentos, _ = modelo.transcribe(audio, language="pt")
+    return " ".join(s.text for s in segmentos).strip()
+
+
+def _transcrever_nuvem(audio, taxa=16000):
+    """Transcrição grande na nuvem (Groq Whisper), só do comando gravado."""
+    import io, json, os, pathlib, urllib.request, uuid, wave
+    chave=None
+    for pasta in (pathlib.Path(__file__).resolve().parents[2], pathlib.Path.cwd()):
+        env=pasta/".env"
+        if env.exists():
+            for linha in env.read_text(encoding="utf-8",errors="ignore").splitlines():
+                if linha.startswith("GROQ_API_KEY="): chave=linha.split("=",1)[1].strip().strip('"')
+    chave=chave or os.environ.get("GROQ_API_KEY")
+    if not chave: return None
+    import numpy as np
+    pcm=(np.clip(audio,-1,1)*32767).astype("<i2").tobytes()
+    buf=io.BytesIO()
+    with wave.open(buf,"wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(taxa); w.writeframes(pcm)
+    limite="----jarvis"+uuid.uuid4().hex
+    partes=[]
+    def campo(nome,valor):
+        partes.append(f"--{limite}\r\nContent-Disposition: form-data; name=\"{nome}\"\r\n\r\n{valor}\r\n".encode())
+    campo("model","whisper-large-v3-turbo"); campo("language","pt")
+    campo("prompt","Jarvis, aumenta o volume, abaixa o volume, cheguei, abre o YouTube, qual meu próximo compromisso, olha meu e-mail.")
+    partes.append(f"--{limite}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"comando.wav\"\r\nContent-Type: audio/wav\r\n\r\n".encode()+buf.getvalue()+b"\r\n")
+    partes.append(f"--{limite}--\r\n".encode())
+    req=urllib.request.Request("https://api.groq.com/openai/v1/audio/transcriptions",data=b"".join(partes),headers={"Authorization":f"Bearer {chave}","Content-Type":f"multipart/form-data; boundary={limite}","User-Agent":"Jarvis/1.0"})
+    try:
+        with urllib.request.urlopen(req,timeout=15) as r:
+            texto=json.load(r).get("text","").strip()
+        if texto: print("[ouvido] nuvem Groq")
+        return texto or None
+    except Exception as erro:
+        print(f"[ouvido] nuvem falhou ({type(erro).__name__}), usando local")
         return None
-    _cache[nome] = modelo
-    return modelo
 
 
 def ouvir_comando(cfg, segundos=6):
     """Grava do microfone e transcreve com faster-whisper (local)."""
-    import numpy as np
     import sounddevice as sd
 
     # Carrega (e, na primeira vez, baixa) o modelo ANTES de gravar, para
     # o comando falado não se perder enquanto o download acontece.
-    modelo = _carregar_modelo(cfg.get("modelo_whisper", "base"))
-    if modelo is None:
-        return ""
-
+    # O padrão é o "base": o "tiny" só entra como reserva temporária.
     taxa = 16000
     print("Ouvindo...")
     audio = sd.rec(int(segundos * taxa), samplerate=taxa, channels=1,
                    dtype="float32")
     sd.wait()
-    segmentos, _ = modelo.transcribe(audio.flatten(), language="pt")
-    return " ".join(s.text for s in segmentos).strip()
+    if cfg.get("transcricao_nuvem", True):
+        texto = _transcrever_nuvem(audio.flatten(), taxa)
+        if texto:
+            return texto
+    modelo = _carregar_modelo(cfg.get("modelo_whisper", "base"))
+    if modelo is None:
+        return ""
+    return _transcrever(modelo, audio.flatten())
