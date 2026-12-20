@@ -1,0 +1,8 @@
+# Voz local (Fase 1)
+openwakeword
+faster-whisper
+sounddevice
+numpy
+pyttsx3
+# Opcional, voz mais natural (troque "voz" para "piper" no config.json):
+# piper-tts

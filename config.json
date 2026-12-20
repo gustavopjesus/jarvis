@@ -1,0 +1,9 @@
+{
+  "tratamento": "senhor",
+  "modo_inicial": "flash",
+  "internet": true,
+  "voz": "windows",
+  "modelo_whisper": "base",
+  "palavra_ativacao": "hey_jarvis",
+  "sensibilidade": 0.5
+}
