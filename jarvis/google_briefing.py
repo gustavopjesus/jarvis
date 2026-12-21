@@ -1,6 +1,6 @@
 """Resumo somente leitura de Gmail + Google Agenda para o Jarvis.
 
-Versão: 20261220d
+Versão: 20261220e
 Token fica em token.json na pasta principal do Jarvis. Nunca vai para o Git.
 """
 
@@ -9,6 +9,7 @@ import pathlib
 
 SCOPES = [
     "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.send",
     "https://www.googleapis.com/auth/calendar.readonly",
 ]
 PASTA_PRINCIPAL = pathlib.Path(__file__).resolve().parent.parent
@@ -170,3 +171,18 @@ def buscar_email(termo):
     except Exception as erro:
         print(f"[google] buscar email falhou: {type(erro).__name__}", flush=True)
         return "Não consegui procurar esse e-mail agora, senhor."
+
+def enviar_email(para, assunto, corpo):
+    try:
+        creds=_credenciais()
+        if creds is None: return False
+        import base64
+        from email.message import EmailMessage
+        from googleapiclient.discovery import build
+        msg=EmailMessage(); msg["To"]=para; msg["Subject"]=assunto; msg.set_content(corpo)
+        raw=base64.urlsafe_b64encode(msg.as_bytes()).decode()
+        servico=build("gmail","v1",credentials=creds,cache_discovery=False)
+        servico.users().messages().send(userId="me",body={"raw":raw}).execute()
+        return True
+    except Exception as erro:
+        print(f"[google] enviar falhou: {type(erro).__name__}",flush=True); return False

@@ -8,6 +8,7 @@ import pathlib
 
 SCOPES = [
     "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.send",
     "https://www.googleapis.com/auth/calendar.readonly",
 ]
 PASTA = pathlib.Path(__file__).resolve().parent

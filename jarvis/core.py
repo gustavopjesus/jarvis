@@ -1,6 +1,6 @@
 """Jarvis Core: coordena ouvido, boca, modos e histórico.
 
-Versão: 20261220r
+Versão: 20261220v
 Correções: encontra o chrome.exe mesmo fora do PATH e responde clima
 antes do comando local de data.
 """
@@ -26,7 +26,7 @@ try:
 except Exception:
     cerebro = None
 
-VERSAO = "20261220r"
+VERSAO = "20261220v"
 print(f"[core {VERSAO}] core.py carregado", flush=True)
 
 
@@ -388,10 +388,29 @@ class Jarvis:
                 ok=enviar_email(*pendente)
                 return self._falar_e_registrar(comando,"E-mail enviado, senhor." if ok else "Não consegui enviar, senhor. Rode o conectar google de novo.")
             return self._falar_e_registrar(comando,"Envio cancelado, senhor.")
+        if re.search(r"(envia\w*|encaminha\w*|manda\w*|cria\w*).{0,40}e-?mail para (mim|eu mesmo|voce mesmo)",texto):
+            self.email_pendente=("gustavopaulodejesus797@gmail.com","Teste do Jarvis","Senhor, este e-mail foi enviado pelo Jarvis com sua confirmação.")
+            return self._falar_e_registrar(comando,"Vou enviar um e-mail de teste para você mesmo. Confirma, senhor?")
         envio=re.search(r"envia(?:r)? e-?mail para (\S+@\S+) assunto (.+?) mensagem (.+)$",texto)
         if envio:
             self.email_pendente=(envio.group(1),envio.group(2).strip(),envio.group(3).strip())
             return self._falar_e_registrar(comando,f"Vou enviar para {envio.group(1)}, assunto {envio.group(2)}. Confirma, senhor?")
+        if texto.startswith(("jarvis digita","digita ","jarvis escreve","escreve ")):
+            conteudo=comando.split(" ",2)[-1] if texto.startswith("jarvis") else comando.split(" ",1)[-1]
+            try:
+                import pyautogui; pyautogui.write(conteudo,interval=0.02); resposta="Digitado, senhor."
+            except Exception: resposta="Instale o pyautogui para eu digitar, senhor."
+            return self._falar_e_registrar(comando,resposta)
+        if "aperta enter" in texto or "pressiona enter" in texto:
+            try:
+                import pyautogui; pyautogui.press("enter"); resposta="Enter apertado, senhor."
+            except Exception: resposta="Instale o pyautogui para eu usar o teclado, senhor."
+            return self._falar_e_registrar(comando,resposta)
+        if "clica no meio" in texto or "clique no meio" in texto:
+            try:
+                import pyautogui; largura,altura=pyautogui.size(); pyautogui.click(largura//2,altura//2); resposta="Cliquei no meio da tela, senhor."
+            except Exception: resposta="Instale o pyautogui para eu usar o mouse, senhor."
+            return self._falar_e_registrar(comando,resposta)
         busca_email = re.search(r"(?:olhe|olha|veja|procura|busca).{0,20}e-?mail (?:de|do|da|sobre) (.+)$", texto)
         if busca_email:
             try:
@@ -588,17 +607,32 @@ class Jarvis:
         except OSError:
             print("[core] Jarvis já está rodando em outro terminal. Feche o outro.")
             return
-        print('Jarvis desligado. Fale "Hey Jarvis" para ligar. Ctrl+C encerra.')
+        def estado(nome):
+            try:
+                import json,pathlib
+                (pathlib.Path(__file__).resolve().parents[1]/"estado_jarvis.json").write_text(json.dumps({"estado":nome}),encoding="utf-8")
+            except Exception: pass
+        print('Jarvis desligado. Fale "Hey Jarvis" ou clique LIGAR na tela. Ctrl+C encerra.')
         while True:
+            estado("desligado")
             esperar_palavra(self.cfg)
+            estado("ouvindo")
             self.acordar()
             print('[core] Jarvis ligado. Chame só "Jarvis". Para desligar: "Jarvis, dormir".')
             import time
 
             ultima_resposta = 0.0
-            janela = float(self.cfg.get("janela_conversa_segundos", 8))
+            janela = float(self.cfg.get("janela_conversa_segundos", 0))
             while True:
+                estado("ouvindo")
                 comando = ouvir_comando(self.cfg)
+                try:
+                    import pathlib
+                    arq=pathlib.Path(__file__).resolve().parents[1]/"comando_tela.txt"
+                    if arq.exists() and arq.read_text(encoding="utf-8").strip()=="dormir":
+                        arq.unlink(); estado("desligado"); break
+                except Exception: pass
+                estado("pensando")
                 print("Você:", comando)
                 if not comando:
                     continue

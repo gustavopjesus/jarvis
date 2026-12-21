@@ -1,4 +1,4 @@
-"""Versão: 20261220a - transcrição na nuvem Groq com reserva local."""
+"""Versão: 20261220b - transcrição na nuvem Groq com reserva local."""
 """Ouvido depois da palavra de ativação: grava e transcreve localmente.
 
 O modelo principal é o "base" do faster-whisper, sempre com a
@@ -233,9 +233,18 @@ def ouvir_comando(cfg, segundos=6):
     # O padrão é o "base": o "tiny" só entra como reserva temporária.
     taxa = 16000
     print("Ouvindo...")
-    audio = sd.rec(int(segundos * taxa), samplerate=taxa, channels=1,
-                   dtype="float32")
-    sd.wait()
+    import numpy as np
+    pedacos=[]; silencio=0.0; falou=False; total=0.0
+    with sd.InputStream(samplerate=taxa,channels=1,dtype="float32") as fluxo:
+        while total < 20:
+            bloco,_=fluxo.read(int(0.1*taxa)); pedacos.append(bloco.copy()); total+=0.1
+            nivel=float(np.sqrt(np.mean(bloco**2)))
+            if nivel>0.015: falou=True; silencio=0.0
+            elif falou:
+                silencio+=0.1
+                if silencio>=1.4: break
+            elif total>=6: break
+    audio=np.concatenate(pedacos) if pedacos else np.zeros((1,1),dtype="float32")
     if cfg.get("transcricao_nuvem", True):
         texto = _transcrever_nuvem(audio.flatten(), taxa)
         if texto:
